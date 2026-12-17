@@ -207,9 +207,11 @@ if (typeof module !== 'undefined') module.exports = Engine;
    auf das nächstgelegene Gleis der passenden Art gezogen, damit sie nicht neben der Strecke liegen. */
 var Tracks = (function () {
   'use strict';
-  var HOSTS = ['https://overpass.private.coffee/api/interpreter',
+  var HOSTS = ['https://overpass-api.de/api/interpreter',
                'https://overpass.kumi.systems/api/interpreter',
-               'https://overpass-api.de/api/interpreter'];
+               'https://overpass.private.coffee/api/interpreter'];
+  var STORE = 'oepnv-gleise-v1-';          // einmal geladene Gleise bleiben dauerhaft im Browser gespeichert
+  var STORE_DAYS = 90;
   var TILE_LAT = 0.1, TILE_LON = 0.2;      // Kachelgröße der Gleisabfrage, rund 11 x 15 km
   var CELL = 0.005;                        // Raster für die Suche, rund 400 m
   var RADIUS = { s: 700, u: 400, t: 200 }; // maximale Korrektur in Metern je Verkehrsmittel
@@ -228,13 +230,36 @@ var Tracks = (function () {
     }
   }
 
+  // Nimmt die Antwort des Dienstes auf und liefert die Gleise in kompakter Form zum Speichern zurück.
   function ingest(json) {
+    var compact = [];
     (json.elements || []).forEach(function (el) {
       var t = el.tags || {}, kind = KIND[t.railway];
       if (!kind || !el.geometry || el.geometry.length < 2) return;
       if (t.service || t.tunnel === 'building_passage') return;   // Abstell- und Betriebsgleise weglassen
       addWay(kind, el.geometry);
+      var flat = [];
+      el.geometry.forEach(function (g) { flat.push(Math.round(g.lat * 1e5), Math.round(g.lon * 1e5)); });
+      compact.push([kind, flat]);
     });
+    return compact;
+  }
+
+  function save(key, compact) {
+    try { localStorage.setItem(STORE + key, JSON.stringify({ ts: Date.now(), w: compact })); } catch (e) {}
+  }
+
+  function restore(key) {
+    try {
+      var c = JSON.parse(localStorage.getItem(STORE + key) || 'null');
+      if (!c || !c.w || Date.now() - c.ts > STORE_DAYS * 86400000) return false;
+      c.w.forEach(function (w) {
+        var geom = [];
+        for (var i = 0; i < w[1].length; i += 2) geom.push({ lat: w[1][i] / 1e5, lon: w[1][i + 1] / 1e5 });
+        addWay(w[0], geom);
+      });
+      return true;
+    } catch (e) { return false; }
   }
 
   function query(key) {
@@ -251,7 +276,7 @@ var Tracks = (function () {
     var ctrl = new AbortController(), timer = setTimeout(function () { ctrl.abort(); }, 30000);
     fetch(HOSTS[hostIdx] + '?data=' + encodeURIComponent(query(key)), { signal: ctrl.signal })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (json) { ingest(json); tiles[key] = { ok: true }; })
+      .then(function (json) { save(key, ingest(json)); tiles[key] = { ok: true }; })
       .catch(function () {
         hostIdx = (hostIdx + 1) % HOSTS.length;            // anderen Dienst versuchen, später erneut
         tiles[key] = { ok: false, retry: Date.now() + 60000 };
@@ -266,6 +291,7 @@ var Tracks = (function () {
       for (var c = Math.floor(west / TILE_LON); c <= Math.floor(east / TILE_LON); c++) {
         var key = r + ':' + c, t = tiles[key];
         if (t && (t.ok || t.pending || t.retry > Date.now())) continue;
+        if (!t && restore(key)) { tiles[key] = { ok: true }; continue; }
         if (++n > 8) return;
         tiles[key] = { pending: true }; queue.push(key);
       }
@@ -520,7 +546,7 @@ if (typeof module !== 'undefined') module.exports = Tracks;
 
   function showStatus() {
     var now = Date.now(), ts = Tracks.state();
-    hintEl.textContent = (!ts.ok && ts.failed) ? 'Gleisdaten derzeit nicht ladbar. Bahnen werden ohne Gleiskorrektur gezeigt.' : '';
+    hintEl.textContent = (!ts.ok && ts.failed) ? 'Gleisdaten noch nicht geladen. Neuer Versuch läuft, bis dahin fahren Bahnen ohne Gleiskorrektur.' : '';
     if (!stations) return;
     if (!enabledMask()) return setStatus('Kein Netz ausgewählt.', '');
     if (!inView) return setStatus('Im Ausschnitt liegen keine Haltestellen der gewählten Netze.', '');
