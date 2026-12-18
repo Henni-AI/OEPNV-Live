@@ -21,10 +21,15 @@
          background:var(--panel);border:1px solid var(--line);border-radius:12px;
          backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
   .panel h1{margin:0 0 10px;font-size:15px;font-weight:650}
-  .panel h1 button{all:unset;cursor:pointer;display:block;width:100%}
-  .panel h1 button:focus-visible{outline:2px solid #fff;outline-offset:2px}
-  .panel.min h1{margin:0}
-  .panel.min > :not(h1){display:none}
+  .panel h1 button{all:unset;cursor:pointer;display:flex;align-items:center;width:100%;min-height:32px}
+  .panel h1 button span{flex:1}
+  .panel h1 button:focus-visible,#unfold:focus-visible{outline:2px solid #fff;outline-offset:2px}
+  #unfold{display:none;width:44px;height:44px;border-radius:50%;border:1px solid #3a4352;background:var(--panel);
+          color:var(--text);cursor:pointer;align-items:center;justify-content:center;padding:0;
+          backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  .panel.min{width:auto;padding:0;background:transparent;border:0;backdrop-filter:none;-webkit-backdrop-filter:none}
+  .panel.min > *{display:none}
+  .panel.min > #unfold{display:flex}
   .places{display:flex;gap:6px;margin-bottom:10px}
   .places button{flex:1;padding:7px 0;border-radius:8px;border:1px solid var(--line);cursor:pointer;
          background:transparent;color:var(--text);font:inherit}
@@ -72,7 +77,12 @@
 <div id="map"></div>
 
 <div class="panel" id="panel">
-  <h1><button type="button" id="fold" aria-expanded="true" title="Bedienfeld ein- und ausklappen">ÖPNV Live</button></h1>
+  <button type="button" id="unfold" aria-label="Bedienfeld öffnen" aria-expanded="false">
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
+  </button>
+  <h1><button type="button" id="fold" aria-expanded="true" title="Bedienfeld einklappen"><span>ÖPNV Live</span>
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 11l5-5 5 5"/></svg>
+  </button></h1>
   <div class="places">
     <button type="button" id="go-muc" aria-pressed="true">München</button>
     <button type="button" id="go-erd" aria-pressed="false">Erding</button>
@@ -357,11 +367,14 @@ if (typeof module !== 'undefined') module.exports = Tracks;
   var hintEl = document.getElementById('hint');
   function setStatus(text, state) { statusEl.textContent = text; dotEl.className = 'dot' + (state ? ' ' + state : ''); }
 
-  var panelEl = document.getElementById('panel'), foldEl = document.getElementById('fold');
-  foldEl.addEventListener('click', function () {
-    var min = panelEl.classList.toggle('min');
-    foldEl.setAttribute('aria-expanded', min ? 'false' : 'true');
-  });
+  var panelEl = document.getElementById('panel');
+  function setFolded(min) {
+    panelEl.classList.toggle('min', min);
+    try { localStorage.setItem('oepnv-muc-panel', min ? '0' : '1'); } catch (e) {}
+  }
+  document.getElementById('fold').addEventListener('click', function () { setFolded(true); document.getElementById('unfold').focus(); });
+  document.getElementById('unfold').addEventListener('click', function () { setFolded(false); document.getElementById('fold').focus(); });
+  try { if (localStorage.getItem('oepnv-muc-panel') === '0') panelEl.classList.add('min'); } catch (e) {}
 
   if (!window.L) {
     setStatus('Die Kartenbibliothek konnte nicht geladen werden. Die Datei braucht Internetzugriff und einen normalen Browser.', 'err');

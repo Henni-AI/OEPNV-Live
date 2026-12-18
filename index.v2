@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ÖPNV Live">
+<meta name="theme-color" content="#0b0e13">
+<title>ÖPNV Live München und Erding</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root{--bg:#0b0e13;--panel:rgba(16,20,27,.93);--line:#262d38;--text:#e8ecf2;--muted:#8d97a6;
+        --u:#2f86e0;--t:#e5392f;--b:#17a398;--s:#3fb950;--ok:#3ecf7a;--err:#ff6b5e}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--text);
+            font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  #map{position:absolute;inset:0;background:var(--bg)}
+  .panel{position:absolute;z-index:1000;top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));width:240px;padding:14px 14px 12px;
+         background:var(--panel);border:1px solid var(--line);border-radius:12px;
+         backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  .panel h1{margin:0 0 10px;font-size:15px;font-weight:650}
+  .panel h1 button{all:unset;cursor:pointer;display:block;width:100%}
+  .panel h1 button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+  .panel.min h1{margin:0}
+  .panel.min > :not(h1){display:none}
+  .places{display:flex;gap:6px;margin-bottom:10px}
+  .places button{flex:1;padding:7px 0;border-radius:8px;border:1px solid var(--line);cursor:pointer;
+         background:transparent;color:var(--text);font:inherit}
+  .places button[aria-pressed="true"]{background:#e8ecf2;color:#0b0e13;border-color:#e8ecf2;font-weight:600}
+  .places button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+  .net{display:flex;align-items:center;gap:10px;padding:8px 0;cursor:pointer;user-select:none;
+       border-top:1px solid var(--line)}
+  .net input{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:0;flex:none;
+       border:2px solid var(--c);border-radius:5px;background:transparent;cursor:pointer;position:relative}
+  .net input:checked{background:var(--c)}
+  .net input:checked::after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;
+       border:solid #fff;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+  .net input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+  .net .name{flex:1}
+  .net .count{color:var(--muted);font-variant-numeric:tabular-nums}
+  .status{margin-top:2px;padding-top:10px;border-top:1px solid var(--line);
+          color:var(--muted);font-size:12px;display:flex;gap:8px;align-items:flex-start}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);margin-top:4px;flex:none}
+  .dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .dot.err{background:var(--err)}
+  .hint{margin-top:6px;color:var(--muted);font-size:12px}
+
+  .veh{transition:transform 1s linear}
+  .zooming .veh{transition:none}
+  .v{position:absolute;transform:translate(-50%,-50%);min-width:26px;height:20px;padding:0 5px;
+     display:flex;align-items:center;justify-content:center;white-space:nowrap;
+     border-radius:10px;border:1.5px solid rgba(255,255,255,.9);background:var(--c);
+     color:#fff;font-size:11px;font-weight:700;box-shadow:0 0 8px var(--c)}
+  .v.u{--c:var(--u)} .v.t{--c:var(--t)} .v.b{--c:var(--b)} .v.s{--c:var(--s)}
+  .v.plan{border-style:dashed;opacity:.7;box-shadow:none}
+
+  .leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#141922;color:var(--text)}
+  .leaflet-popup-content{margin:10px 12px;font-size:13px}
+  .pop b{font-size:14px}
+  .pop .late{color:var(--err)} .pop .ontime{color:var(--ok)} .pop .dim{color:var(--muted)}
+  .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.8) contrast(.95)}
+  .leaflet-container{font:inherit}
+  .leaflet-control-attribution{background:rgba(11,14,19,.7)!important;color:var(--muted)}
+  .leaflet-control-attribution a{color:var(--muted)}
+  @media (max-width:520px){.panel{width:auto;right:calc(12px + env(safe-area-inset-right))}.panel.min{right:auto}}
+  @media (prefers-reduced-motion:reduce){.veh{transition:none}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="panel" id="panel">
+  <h1><button type="button" id="fold" aria-expanded="true" title="Bedienfeld ein- und ausklappen">ÖPNV Live</button></h1>
+  <div class="places">
+    <button type="button" id="go-muc" aria-pressed="true">München</button>
+    <button type="button" id="go-erd" aria-pressed="false">Erding</button>
+  </div>
+  <label class="net" style="--c:var(--u)">
+    <input type="checkbox" id="net-u" checked>
+    <span class="name">U-Bahn</span><span class="count" id="cnt-u">0</span>
+  </label>
+  <label class="net" style="--c:var(--t)">
+    <input type="checkbox" id="net-t" checked>
+    <span class="name">Straßenbahn</span><span class="count" id="cnt-t">0</span>
+  </label>
+  <label class="net" style="--c:var(--b)">
+    <input type="checkbox" id="net-b" checked>
+    <span class="name">Bus</span><span class="count" id="cnt-b">0</span>
+  </label>
+  <label class="net" style="--c:var(--s)">
+    <input type="checkbox" id="net-s" checked>
+    <span class="name">S-Bahn</span><span class="count" id="cnt-s">0</span>
+  </label>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Starte …</span></div>
+  <div class="hint" id="hint"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+
+<script id="engine">
+/* Rechenkern ohne Kartenbezug.
+   Die MVG-Schnittstelle liefert keine Fahrzeugpositionen, sondern Abfahrten je Haltestelle.
+   Jede Abfahrt trägt lineId und tripCode. Dieselbe Fahrt taucht damit an mehreren Haltestellen
+   mit ihrer jeweiligen Echtzeit-Abfahrt auf. Aus diesen Stützpunkten wird die Position
+   zwischen zwei Haltestellen zeitlich interpoliert. */
+var Engine = (function () {
+  'use strict';
+  var NET = { UBAHN: 'u', TRAM: 't', BUS: 'b', REGIONAL_BUS: 'b', SBAHN: 's' };
+  var HORIZON = 90 * 60000;   // Abfahrten weiter in der Zukunft werden ignoriert
+  var KEEP = 20 * 60000;      // so lange bleiben passierte Stützpunkte gespeichert
+  var PRE_MAX = 150000;       // Fahrzeug frühestens so lange vor dem ersten Stützpunkt zeigen
+  var POST_MAX = 90000;       // und so lange nach dem letzten
+  var MAX_SPEED = 40;         // m/s, darüber gilt ein Abschnitt als unplausibel
+  var MAX_DIST = 15000;       // m
+  var trips = {};
+
+  function dist(a, b) {
+    var k = Math.PI / 180, x = (b.lon - a.lon) * k * Math.cos((a.lat + b.lat) / 2 * k), y = (b.lat - a.lat) * k;
+    return Math.sqrt(x * x + y * y) * 6371000;
+  }
+  function plausible(a, b) {
+    var span = (b.t - a.t) / 1000, d = dist(a, b);
+    return span > 0 && d <= MAX_DIST && d / span <= MAX_SPEED;
+  }
+  function lerp(a, b, f) { return { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f }; }
+
+  // station: {id, name, lat, lon}; deps: Antwort von /departures
+  function ingest(station, deps, now) {
+    if (!Array.isArray(deps)) return;
+    deps.forEach(function (d) {
+      var net = NET[d.transportType];
+      if (!net || d.cancelled || d.tripCode == null || !d.lineId) return;
+      var t = d.realtimeDepartureTime || d.plannedDepartureTime;
+      if (!t || t > now + HORIZON) return;
+      var key = d.lineId + '|' + d.tripCode;
+      var tr = trips[key] || (trips[key] = { key: key, stops: {} });
+      tr.net = net; tr.label = d.label; tr.dest = d.destination;
+      tr.rt = !!d.realtime; tr.delay = d.delayInMinutes;
+      tr.stops[station.id] = { t: t, lat: station.lat, lon: station.lon, name: station.name };
+      tr.sorted = null;
+    });
+  }
+
+  function sorted(tr) {
+    if (!tr.sorted) {
+      tr.sorted = Object.keys(tr.stops).map(function (k) { return tr.stops[k]; })
+        .sort(function (a, b) { return a.t - b.t; });
+    }
+    return tr.sorted;
+  }
+
+  // Liefert {lat, lon, next} oder null, wenn die Fahrt gerade nicht darstellbar ist.
+  function position(tr, now) {
+    var s = sorted(tr), n = s.length, p, f, dt, i, a, b, span, dwell;
+    if (!n) return null;
+    if (now < s[0].t) {                       // noch vor dem ersten bekannten Halt
+      dt = s[0].t - now;
+      if (dt > PRE_MAX) return null;
+      if (n > 1 && plausible(s[0], s[1])) {
+        f = Math.min(1, dt / (s[1].t - s[0].t));
+        p = lerp(s[0], s[1], -f);
+      } else if (dt < 45000) { p = { lat: s[0].lat, lon: s[0].lon }; } else return null;
+      p.next = s[0]; return p;
+    }
+    for (i = 0; i < n - 1; i++) {             // zwischen zwei bekannten Halten
+      a = s[i]; b = s[i + 1];
+      if (now > b.t) continue;
+      if (!plausible(a, b)) {
+        if (b.t - now > 60000) return null;
+        p = { lat: b.lat, lon: b.lon };
+      } else {
+        span = b.t - a.t; dwell = Math.min(20000, span * 0.3);
+        p = lerp(a, b, Math.min(1, (now - a.t) / (span - dwell)));
+      }
+      p.next = b; return p;
+    }
+    dt = now - s[n - 1].t;                    // hinter dem letzten bekannten Halt
+    if (dt > POST_MAX) return null;
+    if (n > 1 && plausible(s[n - 2], s[n - 1])) {
+      f = Math.min(1, dt / (s[n - 1].t - s[n - 2].t));
+      p = lerp(s[n - 2], s[n - 1], 1 + f);
+    } else if (dt < 20000) { p = { lat: s[n - 1].lat, lon: s[n - 1].lon }; } else return null;
+    p.next = null; return p;
+  }
+
+  function prune(now) {
+    Object.keys(trips).forEach(function (key) {
+      var tr = trips[key], last = 0, changed = false;
+      Object.keys(tr.stops).forEach(function (id) {
+        var t = tr.stops[id].t;
+        if (t < now - KEEP) { delete tr.stops[id]; changed = true; } else if (t > last) last = t;
+      });
+      if (changed) tr.sorted = null;
+      if (!last || last < now - POST_MAX - 30000) delete trips[key];
+    });
+  }
+
+  return { trips: trips, ingest: ingest, position: position, prune: prune, dist: dist, HORIZON: HORIZON };
+})();
+if (typeof module !== 'undefined') module.exports = Engine;
+</script>
+
+<script id="tracks">
+/* Gleisverläufe aus OpenStreetMap. Berechnete Positionen von S-Bahn, U-Bahn und Tram werden
+   auf das nächstgelegene Gleis der passenden Art gezogen, damit sie nicht neben der Strecke liegen. */
+var Tracks = (function () {
+  'use strict';
+  var HOSTS = ['https://overpass-api.de/api/interpreter',
+               'https://overpass.kumi.systems/api/interpreter',
+               'https://overpass.private.coffee/api/interpreter'];
+  var STORE = 'oepnv-gleise-v1-';          // einmal geladene Gleise bleiben dauerhaft im Browser gespeichert
+  var STORE_DAYS = 90;
+  var TILE_LAT = 0.1, TILE_LON = 0.2;      // Kachelgröße der Gleisabfrage, rund 11 x 15 km
+  var CELL = 0.005;                        // Raster für die Suche, rund 400 m
+  var RADIUS = { s: 700, u: 400, t: 200 }; // maximale Korrektur in Metern je Verkehrsmittel
+  var KIND = { rail: 's', light_rail: 's', subway: 'u', tram: 't' };
+  var grid = { s: {}, u: {}, t: {} }, tiles = {}, queue = [], busy = false, hostIdx = 0;
+
+  function addWay(kind, geom) {
+    for (var i = 0; i < geom.length - 1; i++) {
+      var a = geom[i], b = geom[i + 1], seg = [a.lat, a.lon, b.lat, b.lon];
+      var r0 = Math.floor(Math.min(a.lat, b.lat) / CELL), r1 = Math.floor(Math.max(a.lat, b.lat) / CELL);
+      var c0 = Math.floor(Math.min(a.lon, b.lon) / CELL), c1 = Math.floor(Math.max(a.lon, b.lon) / CELL);
+      if (r1 - r0 > 20 || c1 - c0 > 20) continue;          // Ausreißer in den Daten überspringen
+      for (var r = r0; r <= r1; r++) for (var c = c0; c <= c1; c++) {
+        var k = r + ':' + c; (grid[kind][k] = grid[kind][k] || []).push(seg);
+      }
+    }
+  }
+
+  // Nimmt die Antwort des Dienstes auf und liefert die Gleise in kompakter Form zum Speichern zurück.
+  function ingest(json) {
+    var compact = [];
+    (json.elements || []).forEach(function (el) {
+      var t = el.tags || {}, kind = KIND[t.railway];
+      if (!kind || !el.geometry || el.geometry.length < 2) return;
+      if (t.service || t.tunnel === 'building_passage') return;   // Abstell- und Betriebsgleise weglassen
+      addWay(kind, el.geometry);
+      var flat = [];
+      el.geometry.forEach(function (g) { flat.push(Math.round(g.lat * 1e5), Math.round(g.lon * 1e5)); });
+      compact.push([kind, flat]);
+    });
+    return compact;
+  }
+
+  function save(key, compact) {
+    try { localStorage.setItem(STORE + key, JSON.stringify({ ts: Date.now(), w: compact })); } catch (e) {}
+  }
+
+  function restore(key) {
+    try {
+      var c = JSON.parse(localStorage.getItem(STORE + key) || 'null');
+      if (!c || !c.w || Date.now() - c.ts > STORE_DAYS * 86400000) return false;
+      c.w.forEach(function (w) {
+        var geom = [];
+        for (var i = 0; i < w[1].length; i += 2) geom.push({ lat: w[1][i] / 1e5, lon: w[1][i + 1] / 1e5 });
+        addWay(w[0], geom);
+      });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function query(key) {
+    var p = key.split(':'), s = p[0] * TILE_LAT, w = p[1] * TILE_LON;
+    var bb = '(' + [s.toFixed(3), w.toFixed(3), (s + TILE_LAT).toFixed(3), (w + TILE_LON).toFixed(3)].join(',') + ')';
+    return '[out:json][timeout:25];(way[railway=rail][usage~"main|branch"]' + bb +
+           ';way[railway~"subway|tram|light_rail"]' + bb + ';);out geom;';
+  }
+
+  function pump() {
+    if (busy || !queue.length) return;
+    busy = true;
+    var key = queue.shift();
+    var ctrl = new AbortController(), timer = setTimeout(function () { ctrl.abort(); }, 30000);
+    fetch(HOSTS[hostIdx] + '?data=' + encodeURIComponent(query(key)), { signal: ctrl.signal })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (json) { save(key, ingest(json)); tiles[key] = { ok: true }; })
+      .catch(function () {
+        hostIdx = (hostIdx + 1) % HOSTS.length;            // anderen Dienst versuchen, später erneut
+        tiles[key] = { ok: false, retry: Date.now() + 60000 };
+      })
+      .finally(function () { clearTimeout(timer); busy = false; setTimeout(pump, 1500); });
+  }
+
+  // Fordert die Gleise für einen Ausschnitt an (höchstens 8 Kacheln je Aufruf).
+  function need(south, west, north, east) {
+    var n = 0;
+    for (var r = Math.floor(south / TILE_LAT); r <= Math.floor(north / TILE_LAT); r++) {
+      for (var c = Math.floor(west / TILE_LON); c <= Math.floor(east / TILE_LON); c++) {
+        var key = r + ':' + c, t = tiles[key];
+        if (t && (t.ok || t.pending || t.retry > Date.now())) continue;
+        if (!t && restore(key)) { tiles[key] = { ok: true }; continue; }
+        if (++n > 8) return;
+        tiles[key] = { pending: true }; queue.push(key);
+      }
+    }
+    pump();
+  }
+
+  // Liefert die auf das Gleis gezogene Position oder die ursprüngliche, wenn kein Gleis in Reichweite ist.
+  function snap(lat, lon, net) {
+    var g = grid[net];
+    if (!g) return null;
+    var kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, R = RADIUS[net];
+    var span = Math.ceil(R / (CELL * Math.min(kx, ky)));
+    var r0 = Math.floor(lat / CELL), c0 = Math.floor(lon / CELL), best = R * R, out = null;
+    for (var r = r0 - span; r <= r0 + span; r++) for (var c = c0 - span; c <= c0 + span; c++) {
+      var list = g[r + ':' + c];
+      if (!list) continue;
+      for (var i = 0; i < list.length; i++) {
+        var q = list[i];
+        var ax = (q[1] - lon) * kx, ay = (q[0] - lat) * ky, bx = (q[3] - lon) * kx, by = (q[2] - lat) * ky;
+        var dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+        var f = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
+        var px = ax + dx * f, py = ay + dy * f, d = px * px + py * py;
+        if (d < best) { best = d; out = { lat: lat + py / ky, lon: lon + px / kx }; }
+      }
+    }
+    return out;
+  }
+
+  function state() {
+    var ok = 0, bad = 0;
+    Object.keys(tiles).forEach(function (k) { if (tiles[k].ok) ok++; else if (!tiles[k].pending) bad++; });
+    return { ok: ok, failed: bad };
+  }
+
+  return { need: need, snap: snap, ingest: ingest, state: state };
+})();
+if (typeof module !== 'undefined') module.exports = Tracks;
+</script>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---- Konfiguration -------------------------------------------------------
+  var API = 'https://www.mvg.de/api/bgw-pt/v3/departures?limit=30&globalId=';
+  var STATIONS_URL = 'https://www.mvg.de/.rest/zdm/stations';
+  var REGION = { south: 47.85, north: 48.60, west: 11.05, east: 12.40 };   // MVV-Gebiet inkl. ganzem Landkreis Erding (Dorfen, Taufkirchen)
+  var PLACES = { muc: { center: [48.1372, 11.5755], zoom: 14 }, erd: { center: [48.3050, 11.9075], zoom: 14 } };
+  var TICK_MS = 700;                // Takt der Abfragen: rund 85 Haltestellen pro Minute
+  var PARALLEL = 4;                 // höchstens so viele Abfragen gleichzeitig
+  var RT_REFRESH_MS = 45000;        // Haltestellen mit Echtzeit: so oft neu abfragen
+  var PLAN_REFRESH_MS = 15 * 60000; // Haltestellen mit reinem Fahrplan: spätestens so oft
+  var CACHE_KEY = 'oepnv-muc-stations-v2';
+  var CACHE_DAYS = 14;
+  var BIT = { u: 1, t: 2, b: 4, s: 8 };
+  var PRODUCT_BIT = { UBAHN: 1, TRAM: 2, BUS: 4, SBAHN: 8 };
+  var NETS = ['u', 't', 'b', 's'];
+  var NET_NAME = { u: 'U-Bahn', t: 'Straßenbahn', b: 'Bus', s: 'S-Bahn' };
+
+  var statusEl = document.getElementById('status');
+  var dotEl = document.getElementById('dot');
+  var hintEl = document.getElementById('hint');
+  function setStatus(text, state) { statusEl.textContent = text; dotEl.className = 'dot' + (state ? ' ' + state : ''); }
+
+  var panelEl = document.getElementById('panel'), foldEl = document.getElementById('fold');
+  foldEl.addEventListener('click', function () {
+    var min = panelEl.classList.toggle('min');
+    foldEl.setAttribute('aria-expanded', min ? 'false' : 'true');
+  });
+
+  if (!window.L) {
+    setStatus('Die Kartenbibliothek konnte nicht geladen werden. Die Datei braucht Internetzugriff und einen normalen Browser.', 'err');
+    return;
+  }
+
+  if (location.protocol === 'file:') {
+    setStatus('Die Seite wurde direkt als Datei geöffnet. Die MVG beantwortet Abfragen dann nicht. Bitte über oepnv-start.bat starten.', 'err');
+  }
+
+  // ---- Karte ---------------------------------------------------------------
+  var map = L.map('map', { zoomControl: false }).setView(PLACES.muc.center, PLACES.muc.zoom);
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  // Kartenhintergrund: basemap.de (BKG, ohne Schluessel). Faellt er aus, wird auf OpenStreetMap gewechselt.
+  var TILES = [
+    { url: 'https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_grau/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png',
+      opt: { maxZoom: 18, attribution: '&copy; GeoBasis-DE / BKG, CC BY 4.0 | Gleise: &copy; OpenStreetMap | Abfahrten: MVG' } },
+    { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      opt: { maxZoom: 19, attribution: '&copy; OpenStreetMap-Mitwirkende | Abfahrten: MVG' } }
+  ];
+  (function useTiles(i) {
+    var loaded = 0, failed = 0, layer = L.tileLayer(TILES[i].url, TILES[i].opt).addTo(map);
+    layer.on('tileload', function () { loaded++; });
+    layer.on('tileerror', function () {
+      failed++;
+      if (!loaded && failed >= 6 && TILES[i + 1]) { map.removeLayer(layer); useTiles(i + 1); }
+    });
+  })(0);
+
+  var mapEl = map.getContainer(), zoomTimer = null;
+  map.on('zoomstart', function () { clearTimeout(zoomTimer); mapEl.classList.add('zooming'); });
+  map.on('zoomend', function () { zoomTimer = setTimeout(function () { mapEl.classList.remove('zooming'); }, 300); });
+
+  ['muc', 'erd'].forEach(function (p) {
+    document.getElementById('go-' + p).addEventListener('click', function () {
+      map.setView(PLACES[p].center, PLACES[p].zoom);
+      ['muc', 'erd'].forEach(function (q) {
+        document.getElementById('go-' + q).setAttribute('aria-pressed', q === p ? 'true' : 'false');
+      });
+    });
+  });
+
+  // ---- Netze und Schalter --------------------------------------------------
+  var layers = {}, enabled = {}, markers = {};   // markers: tripKey -> {marker, net, label, plan}
+  NETS.forEach(function (n) {
+    layers[n] = L.layerGroup();
+    var box = document.getElementById('net-' + n), saved = null;
+    try { saved = localStorage.getItem('oepnv-muc-net-' + n); } catch (e) {}
+    if (saved !== null) box.checked = saved === '1';
+    enabled[n] = box.checked;
+    if (enabled[n]) layers[n].addTo(map);
+    box.addEventListener('change', function () {
+      enabled[n] = box.checked;
+      if (enabled[n]) layers[n].addTo(map); else map.removeLayer(layers[n]);
+      try { localStorage.setItem('oepnv-muc-net-' + n, enabled[n] ? '1' : '0'); } catch (e) {}
+      forgetAll();
+    });
+  });
+  function enabledMask() { return NETS.reduce(function (m, n) { return m | (enabled[n] ? BIT[n] : 0); }, 0); }
+
+  // ---- Haltestellen --------------------------------------------------------
+  var stations = null;   // [{id, name, lat, lon, mask}]
+
+  function loadStations() {
+    try {
+      var c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (c && Date.now() - c.ts < CACHE_DAYS * 86400000 && c.data && c.data.length) {
+        return Promise.resolve(c.data.map(function (r) { return { id: r[0], name: r[1], lat: r[2], lon: r[3], mask: r[4] }; }));
+      }
+    } catch (e) {}
+    setStatus('Lade Haltestellenverzeichnis (einmalig, rund 8 MB) …');
+    return fetch(STATIONS_URL).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (all) {
+      var out = [];
+      all.forEach(function (s) {
+        if (typeof s.latitude !== 'number' || typeof s.longitude !== 'number' || !s.id) return;
+        if (s.latitude < REGION.south || s.latitude > REGION.north || s.longitude < REGION.west || s.longitude > REGION.east) return;
+        var mask = 0;
+        (s.products || []).forEach(function (p) { mask |= PRODUCT_BIT[p] || 0; });
+        if (mask) out.push({ id: s.id, name: s.name, lat: s.latitude, lon: s.longitude, mask: mask });
+      });
+      if (!out.length) throw new Error('keine Haltestellen im Gebiet gefunden');
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(),
+          data: out.map(function (s) { return [s.id, s.name, s.lat, s.lon, s.mask]; }) }));
+      } catch (e) {}
+      return out;
+    });
+  }
+
+  // Wählt die Haltestellen, die als Nächstes abgefragt werden. Jede Haltestelle merkt sich, wann sie zuletzt
+  // abgefragt wurde und wie lange ihre Daten gültig sind. Abwechselnd kommen fällige bekannte und noch nie
+  // abgefragte Haltestellen an die Reihe. So bleibt Bekanntes aktuell, während sich der Ausschnitt füllt.
+  var inView = 0, knownInView = 0;
+  function pickStations() {
+    var b = map.getBounds().pad(0.15), mask = enabledMask(), now = Date.now();
+    var south = b.getSouth(), north = b.getNorth(), west = b.getWest(), east = b.getEast();
+    var fresh = [], due = [];
+    inView = 0; knownInView = 0;
+    stations.forEach(function (st) {
+      var m = st.mask & mask;
+      if (!m || st.lat < south || st.lat >= north || st.lon < west || st.lon >= east) return;
+      inView++;
+      if (!st.last) {
+        if (!st.busy) fresh.push({ s: st, pr: ((m & (BIT.u | BIT.s)) ? 50 : 0) + Math.random() * 40 });  // Bahnhöfe zuerst, sonst gestreut
+        return;
+      }
+      knownInView++;
+      var pr = (now - st.last) / st.every;
+      if (pr >= 1 && !st.busy) due.push({ s: st, pr: pr });
+    });
+    var byPr = function (x, y) { return y.pr - x.pr; };
+    fresh.sort(byPr); due.sort(byPr);
+    var out = [];
+    while (out.length < 30 && (fresh.length || due.length)) {
+      if (due.length) out.push(due.shift().s);
+      if (fresh.length) out.push(fresh.shift().s);
+    }
+    return out;
+  }
+
+  // Wie lange die Daten einer Haltestelle gültig bleiben: mit Echtzeit kurz, reine Fahrplandaten lange.
+  function refreshInterval(deps, now) {
+    var rt = false, lastT = 0, n = 0;
+    (Array.isArray(deps) ? deps : []).forEach(function (d) {
+      var t = d.realtimeDepartureTime || d.plannedDepartureTime;
+      if (!t) return;
+      n++; if (t > lastT) lastT = t;
+      if (d.realtime && t < now + 30 * 60000) rt = true;
+    });
+    if (rt) return RT_REFRESH_MS;
+    if (!n) return PLAN_REFRESH_MS;
+    var cover = n >= 30 ? lastT - now : Engine.HORIZON;     // volle Liste: nur bis zur letzten Abfahrt bekannt
+    return Math.max(60000, Math.min(PLAN_REFRESH_MS, cover * 0.5));
+  }
+
+  // ---- Dauerabfrage --------------------------------------------------------
+  // Kein Umlauf mit Anfang und Ende, sondern ein fester Takt: alle TICK_MS startet eine Abfrage.
+  // Kartenbewegungen brechen nichts ab, sie ändern nur, welche Haltestellen als Nächstes drankommen.
+  var queue = [], queueAt = 0, dirty = true, active = 0, lastOk = 0, lastErr = '', failRun = 0, pauseUntil = 0;
+
+  function fetchDepartures(st) {
+    var ctrl = new AbortController(), timer = setTimeout(function () { ctrl.abort(); }, 10000);
+    // Ohne diese Angabe lässt die MVG die Regionalbusse (MVV-Linien im Umland) weg.
+    var types = [];
+    if (enabled.u) types.push('UBAHN');
+    if (enabled.t) types.push('TRAM');
+    if (enabled.b) types.push('BUS', 'REGIONAL_BUS');
+    if (enabled.s) types.push('SBAHN');
+    return fetch(API + encodeURIComponent(st.id) + '&transportTypes=' + types.join(','), { signal: ctrl.signal })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  function refill() {
+    queue = pickStations(); queueAt = Date.now(); dirty = false;
+    if (map.getZoom() >= 10) { var tb = map.getBounds().pad(0.1); Tracks.need(tb.getSouth(), tb.getWest(), tb.getNorth(), tb.getEast()); }
+  }
+
+  function tick() {
+    if (!stations) return;
+    var now = Date.now();
+    if (now < pauseUntil) return;
+    if (dirty || !queue.length || now - queueAt > 10000) refill();
+    if (active >= PARALLEL || !queue.length) return;
+    var st = queue.shift();
+    if (st.busy) return;
+    st.busy = true; active++;
+    fetchDepartures(st).then(function (deps) {
+      var t = Date.now();
+      Engine.ingest(st, deps, t);
+      st.last = t; st.every = refreshInterval(deps, t);
+      lastOk = t; failRun = 0;
+    }).catch(function (e) {
+      st.last = Date.now(); st.every = 60000;                 // in einer Minute erneut versuchen
+      lastErr = e && e.name === 'AbortError' ? 'Zeitüberschreitung' : (e && e.message) || 'Netzwerkfehler';
+      if (++failRun >= 8) { pauseUntil = Date.now() + 30000; failRun = 0; }   // Dienst nicht erreichbar: kurz warten, dann weiter
+    }).finally(function () { st.busy = false; active--; });
+  }
+
+  function showStatus() {
+    var now = Date.now(), ts = Tracks.state();
+    hintEl.textContent = (!ts.ok && ts.failed) ? 'Gleisdaten noch nicht geladen. Neuer Versuch läuft, bis dahin fahren Bahnen ohne Gleiskorrektur.' : '';
+    if (!stations) return;
+    if (!enabledMask()) return setStatus('Kein Netz ausgewählt.', '');
+    if (!inView) return setStatus('Im Ausschnitt liegen keine Haltestellen der gewählten Netze.', '');
+    if (now < pauseUntil) return setStatus('Abfragen fehlgeschlagen (' + lastErr + '). Neuer Versuch in ' + Math.ceil((pauseUntil - now) / 1000) + ' s.', 'err');
+    if (!lastOk) return setStatus('Frage Abfahrten ab …', '');
+    var age = Math.round((now - lastOk) / 1000);
+    setStatus('Live, ' + knownInView + ' von ' + inView + ' Haltestellen im Ausschnitt erfasst, letzte Antwort vor ' + age + ' s',
+              age < 90 ? 'ok' : '');
+  }
+
+  function restart() { dirty = true; }
+  function forgetAll() { if (stations) stations.forEach(function (st) { st.last = 0; }); dirty = true; }
+  map.on('moveend', restart);
+
+  // ---- Darstellung ---------------------------------------------------------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function icon(net, label, plan) {
+    return L.divIcon({ className: 'veh', iconSize: [0, 0],
+      html: '<span class="v ' + net + (plan ? ' plan' : '') + '">' + esc(label) + '</span>' });
+  }
+  function popupHtml(tr, pos) {
+    var h = '<div class="pop"><b>' + esc(tr.label) + '</b> ' + esc(NET_NAME[tr.net]) + '<br>Richtung ' + esc(tr.dest || 'unbekannt');
+    if (pos.next) {
+      h += '<br>Nächster erfasster Halt: ' + esc(pos.next.name) + ' um ' +
+           new Date(pos.next.t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    }
+    if (!tr.rt) h += '<br><span class="dim">nur Fahrplan, keine Echtzeit</span>';
+    else if (tr.delay > 0) h += '<br><span class="late">+' + tr.delay + ' min Verspätung</span>';
+    else h += '<br><span class="ontime">pünktlich</span>';
+    return h + '</div>';
+  }
+
+  function draw() {
+    var now = Date.now(), count = { u: 0, t: 0, b: 0, s: 0 }, alive = {};
+    var view = map.getBounds().pad(0.3);
+    Object.keys(Engine.trips).forEach(function (key) {
+      var tr = Engine.trips[key];
+      if (!enabled[tr.net]) return;
+      var pos = Engine.position(tr, now);
+      if (!pos) return;
+      if (tr.net !== 'b') { var on = Tracks.snap(pos.lat, pos.lon, tr.net); if (on) { pos.lat = on.lat; pos.lon = on.lon; } }
+      if (!view.contains([pos.lat, pos.lon])) return;
+      alive[key] = 1; count[tr.net]++;
+      var m = markers[key];
+      if (m && (m.net !== tr.net || m.label !== tr.label || m.plan !== !tr.rt)) {
+        layers[m.net].removeLayer(m.marker); m = null;
+      }
+      if (!m) {
+        m = markers[key] = { net: tr.net, label: tr.label, plan: !tr.rt,
+          marker: L.marker([pos.lat, pos.lon], { icon: icon(tr.net, tr.label, !tr.rt), keyboard: false }) };
+        (function (ref) { ref.marker.bindPopup(function () { return popupHtml(ref.tr, ref.pos); }); })(m);
+        m.marker.addTo(layers[tr.net]);
+      } else {
+        m.marker.setLatLng([pos.lat, pos.lon]);
+      }
+      m.tr = tr; m.pos = pos;
+      if (m.marker.isPopupOpen()) m.marker.getPopup().update();
+    });
+    Object.keys(markers).forEach(function (key) {
+      if (!alive[key]) { layers[markers[key].net].removeLayer(markers[key].marker); delete markers[key]; }
+    });
+    NETS.forEach(function (n) { document.getElementById('cnt-' + n).textContent = count[n]; });
+  }
+  // ---- Start ---------------------------------------------------------------
+  loadStations().then(function (list) {
+    stations = list;
+    setStatus('Frage Abfahrten ab …');
+    setInterval(tick, TICK_MS);
+    setInterval(draw, 1000);
+    setInterval(showStatus, 1000);
+    setInterval(function () { Engine.prune(Date.now()); }, 30000);
+  }).catch(function (e) {
+    if (location.protocol === 'file:') return;   // Hinweis steht bereits da
+    setStatus('Haltestellenverzeichnis nicht ladbar (' + ((e && e.message) || 'Netzwerkfehler') + '). Seite neu laden.', 'err');
+  });
+})();
+</script>
+</body>
+</html>
